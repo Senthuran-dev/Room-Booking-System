@@ -9,6 +9,7 @@ const roomSchema = new mongoose.Schema({
   amenities: [String],
   images: [{ url: String, public_id: String }],
   averageRating: { type: Number, default: 0 },
+  bookingVersion: { type: Number, default: 0 },
   createdAt: { type: Date, default: Date.now }
 });
 

@@ -2,80 +2,61 @@ const mongoose = require('mongoose');
 const Booking = require('../models/Booking.model');
 const Room = require('../models/Room.model');
 
+class BookingError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 exports.createBooking = async (req, res, next) => {
   const session = await mongoose.startSession();
-  session.startTransaction();
   try {
-    req.body.user = req.user.id;
-    
-    // Acquire explicit write lock on the room by updating a field
-    const room = await Room.findOneAndUpdate(
-      { _id: req.body.room },
-      { $set: { __lastBookingAttempt: new Date() } },
-      { new: true, session }
-    );
+    let booking;
 
-    if (!room) {
-      await session.abortTransaction();
-      session.endSession();
-      return res.status(404).json({ success: false, message: 'Room not found' });
+    await session.withTransaction(async () => {
+      const room = await Room.findOneAndUpdate(
+        { _id: req.body.room },
+        { $inc: { bookingVersion: 1 } },
+        { new: true, session }
+      );
+      if (!room) throw new BookingError(404, 'Room not found');
+
+      const checkIn = new Date(req.body.checkIn);
+      const checkOut = new Date(req.body.checkOut);
+      if (Number.isNaN(checkIn.getTime()) || Number.isNaN(checkOut.getTime()) || checkOut <= checkIn) {
+        throw new BookingError(400, 'Invalid booking dates');
+      }
+      if (req.body.guests > room.capacity) {
+        throw new BookingError(400, `Maximum capacity is ${room.capacity} guests`);
+      }
+
+      const nights = Math.ceil((checkOut - checkIn) / (1000 * 60 * 60 * 24));
+      const totalPrice = nights * room.pricePerNight * 1.15;
+
+      const overlapping = await Booking.exists({
+        room: room._id,
+        status: { $in: ['Pending', 'Confirmed'] },
+        checkIn: { $lt: checkOut },
+        checkOut: { $gt: checkIn }
+      }).session(session);
+      if (overlapping) throw new BookingError(400, 'Room is already booked for these dates');
+
+      const [created] = await Booking.create(
+        [{ user: req.user.id, room: room._id, checkIn, checkOut, guests: req.body.guests, totalPrice }],
+        { session }
+      );
+      booking = created;
+    });
+
+    res.status(201).json({ success: true, data: booking });
+  } catch (err) {
+    if (err instanceof BookingError) {
+      return res.status(err.status).json({ success: false, message: err.message });
     }
-    
-    // Validate dates
-    const checkIn = new Date(req.body.checkIn);
-    const checkOut = new Date(req.body.checkOut);
-    if (
-      Number.isNaN(checkIn.getTime()) ||
-      Number.isNaN(checkOut.getTime()) ||
-      checkOut <= checkIn
-    ) {
-      await session.abortTransaction();
-      session.endSession();
-      return res.status(400).json({ success: false, message: 'Invalid booking dates' });
-    }
-
-    // Validate capacity
-    if (req.body.guests > room.capacity) {
-      await session.abortTransaction();
-      session.endSession();
-      return res.status(400).json({ success: false, message: `Maximum capacity is ${room.capacity} guests` });
-    }
-
-    // Calculate price
-    const nights = Math.ceil((checkOut - checkIn) / (1000 * 60 * 60 * 24));
-    const totalPrice = nights * room.pricePerNight * 1.15;
-    
-    // Check overlap
-    const overlapping = await Booking.find({
-      room: req.body.room,
-      status: { $in: ['Pending', 'Confirmed'] },
-      $or: [
-        { checkIn: { $lt: new Date(req.body.checkOut) }, checkOut: { $gt: new Date(req.body.checkIn) } }
-      ]
-    }).session(session);
-    
-    if (overlapping.length > 0) {
-      await session.abortTransaction();
-      session.endSession();
-      return res.status(400).json({ success: false, message: 'Room is already booked for these dates' });
-    }
-
-    const booking = await Booking.create([{
-      user: req.user.id,
-      room: room._id,
-      checkIn: req.body.checkIn,
-      checkOut: req.body.checkOut,
-      guests: req.body.guests,
-      totalPrice
-    }], { session });
-
-    await session.commitTransaction();
+    next(err);
+  } finally {
     session.endSession();
-    res.status(201).json({ success: true, data: booking[0] });
-  } catch (err) { 
-    await session.abortTransaction();
-    session.endSession();
-    next(err); 
   }
 };
 
