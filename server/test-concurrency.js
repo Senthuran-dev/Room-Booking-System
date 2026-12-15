@@ -63,10 +63,17 @@ async function runTest() {
     createBooking(req2, mockRes(), next)
   ]);
 
-  console.log('Responses:', responses.map(r => r.code));
+  const codes = responses.map(r => r.code).sort((a, b) => a - b);
+  console.log('Responses:', codes);
   
   const bookings = await Booking.find({ room: room._id });
   console.log('Total bookings created for room:', bookings.length);
+
+  const ok = codes.filter(c => c === 201).length === 1 &&
+             codes.filter(c => c === 400).length === 1 &&
+             bookings.length === 1;
+  console.log(ok ? 'PASS: exactly one booking succeeded' : 'FAIL: double-booking possible');
+  if (!ok) process.exitCode = 1;
 
   // Cleanup
   await Booking.deleteMany({ room: room._id });
@@ -76,4 +83,7 @@ async function runTest() {
   await mongoose.disconnect();
 }
 
-runTest().catch(console.error);
+runTest().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
